@@ -57,6 +57,7 @@ The suite checks:
 - Insert (Clipboard) through lines with a long `$offset$`
 - Hide/Show sequence singlestep handling with and without a sequence
 - sorting at a column when lines are shorter than the column
+- UTF-8-aware line-up of Markdown tables with one-space cell padding
 - Find/Replace with growing search and replacement buffers, Swap-FR and
   reopening the dialog (including long UTF-8 history entries)
 - Find with Wrap enabled (must not hang and must wrap to the first occurrence)

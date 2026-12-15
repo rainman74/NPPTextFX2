@@ -2963,7 +2963,44 @@ EXTERNC unsigned killwhitenonqt(char *dest,unsigned *destlen,unsigned style) {
 // comma separated tables or / marks to make comments even
 // style=0, do not detect strings, otherwise style-1 is as findnextquote()
 // new feature: bug: one of the NPP Menu structs does not line up properly
-EXTERNC unsigned lineup(char **dest,unsigned *destsz,unsigned *destlen,char lch,int usetabs,unsigned tabwidth,unsigned style) {
+// utf8: count UTF-8 code points/display columns instead of raw bytes
+// pad: ensure at least this many spaces before separators that follow content
+static unsigned lineupcharwidth(unsigned long cp) {
+  if (cp>=0x0300 && cp<=0x036F) return(0); // combining diacritical marks
+  if (cp>=0x1AB0 && cp<=0x1AFF) return(0);
+  if (cp>=0x1DC0 && cp<=0x1DFF) return(0);
+  if (cp>=0x20D0 && cp<=0x20FF) return(0);
+  if (cp>=0xFE20 && cp<=0xFE2F) return(0);
+  if (cp>=0x1100 && (
+      cp<=0x115F || cp==0x2329 || cp==0x232A ||
+      (cp>=0x2E80 && cp<=0xA4CF && cp!=0x303F) ||
+      (cp>=0xAC00 && cp<=0xD7A3) ||
+      (cp>=0xF900 && cp<=0xFAFF) ||
+      (cp>=0xFE10 && cp<=0xFE19) ||
+      (cp>=0xFE30 && cp<=0xFE6F) ||
+      (cp>=0xFF00 && cp<=0xFF60) ||
+      (cp>=0xFFE0 && cp<=0xFFE6) ||
+      (cp>=0x1F300 && cp<=0x1F64F) ||
+      (cp>=0x1F900 && cp<=0x1F9FF) ||
+      (cp>=0x20000 && cp<=0x3FFFD))) return(2);
+  return(1);
+}
+static unsigned lineupwidth(const char *s,const char *end,int utf8) {
+  unsigned w=0;
+  if (!utf8) return((unsigned)(end-s));
+  while (s<end) {
+    unsigned char c=(unsigned char)*s;
+    unsigned long cp=c;
+    unsigned len=1;
+    if (c>=0xC0 && c<0xE0 && s+1<end) {cp=((c&0x1F)<<6)|((unsigned char)s[1]&0x3F); len=2;}
+    else if (c>=0xE0 && c<0xF0 && s+2<end) {cp=((c&0x0F)<<12)|(((unsigned char)s[1]&0x3F)<<6)|((unsigned char)s[2]&0x3F); len=3;}
+    else if (c>=0xF0 && c<0xF8 && s+3<end) {cp=((c&0x07)<<18)|(((unsigned char)s[1]&0x3F)<<12)|(((unsigned char)s[2]&0x3F)<<6)|((unsigned char)s[3]&0x3F); len=4;}
+    s+=len;
+    w+=lineupcharwidth(cp);
+  }
+  return(w);
+}
+EXTERNC unsigned lineup(char **dest,unsigned *destsz,unsigned *destlen,char lch,int usetabs,unsigned tabwidth,unsigned style,int utf8,unsigned pad) {
   unsigned n=0;
   char *d,*dp,*end;
   unsigned tabno,pass,tabnol;
@@ -2990,17 +3027,20 @@ EXTERNC unsigned lineup(char **dest,unsigned *destsz,unsigned *destlen,char lch,
                 tabnol++;
                 if (tabnol>tabno) {
                   flags |= FLAG_QUIT;
+                  unsigned curw;
                   if (!pass) { // calculate the maximum tab
                     while (d>dp && isspace((unsigned char)d[-1])) d--;
-                    if (mxpos<(unsigned)(d-dp) || mxpos==(unsigned)-1) mxpos=d-dp;
+                    curw=lineupwidth(dp,d,utf8);
+                    if (mxpos<curw || mxpos==(unsigned)-1) mxpos=curw;
                   } else {   //apply the minimum tab, shrinking extra spaces if necessary
-                    if ((unsigned)(d-dp)>mxpos) {
-                      lold=(d-dp)-mxpos;
+                    curw=lineupwidth(dp,d,utf8);
+                    if (curw>mxpos) {
+                      lold=curw-mxpos;
                       lnew=0;
-                      d=dp+mxpos;
+                      d-=lold;
                     } else {
                       lold=0;
-                      lnew=mxpos-(d-dp);
+                      lnew=mxpos-curw;
                     }
                   }
                 }
@@ -3022,6 +3062,7 @@ EXTERNC unsigned lineup(char **dest,unsigned *destsz,unsigned *destlen,char lch,
         }
         if (!pass) {
           if (mxpos==(unsigned)-1) break;
+          if (pad && mxpos) mxpos+=pad;
           //printf("Tab=%u Max=%u\n%s",tabno,mxpos,str);
         }
       }
@@ -3031,7 +3072,7 @@ failbreak:
   }
   return(n);
 #undef FLAG_INDENT
-#undef FLAG_STOP
+#undef FLAG_QUIT
 }
 
 // new feature: allow overwrite to insert part of newst if there is some space
@@ -4770,6 +4811,7 @@ EXTERNC BOOL bracematch(INT_CURRENTEDIT, unsigned *curpos1,unsigned *matchpos1,u
 #define CAFLAG_DENYBINARY 0x200 /* User is not permitted to select any text with \0 in it */
 #define CAFLAG_USEUNICODE 0x400 /* Use the UNICODE version of this function if in the right mode */
 #define CAFLAG_UNICODENTONLY 0x800 /* Unicode is automatically blocked if not in NT */
+#define CAFLAG_LINEUPPAD 0x4000 /* Ensure at least one space before line-up separators */
 #define IsScintillaUnicode(currentEdit) (SENDMSGTOCED(currentEdit, SCI_GETCODEPAGE, 0, 0)==SC_CP_UTF8)
 EXTERNC void convertall(char cmd,unsigned flags,const char *s1,const char *s2,const char *s3,const char *s4) {
 #define CAFLAG_BLOCKMODE 0x1000 /* internal: true if block mode text was selected */
@@ -4934,7 +4976,7 @@ EXTERNC void convertall(char cmd,unsigned flags,const char *s1,const char *s2,co
     case 'S': rv=memstrtran(&tx,&txsz,&sln,NULL,s1,strlen(s1),s2,strlen(s2)); if (s3 && s4) rv+=memstrtran(&tx,&txsz,&sln,NULL,s3,strlen(s3),s4,strlen(s4)); break;
     case 'Z': rv=strchrstrans(&tx,&txsz,&sln,NULL,s1,strlen(s1),s2); break;
     case '&': rv=prepostpendlines(&tx,&txsz,&sln,*s3=='s'?0:1,s1,strlen(s1),s2,strlen(s2),s3+1,strlen(s3+1),s4,strlen(s4)); break;
-    case ',': rv=lineup(&tx,&txsz,&sln,clip?*clip:*s1,SENDMSGTOCED(currentEdit, SCI_GETUSETABS, 0, 0),SENDMSGTOCED(currentEdit, SCI_GETTABWIDTH, 0, 0),1 /* C-STRING */); break;
+    case ',': rv=lineup(&tx,&txsz,&sln,clip?*clip:*s1,SENDMSGTOCED(currentEdit, SCI_GETUSETABS, 0, 0),SENDMSGTOCED(currentEdit, SCI_GETTABWIDTH, 0, 0),1 /* C-STRING */,IsScintillaUnicode(currentEdit),(flags&CAFLAG_LINEUPPAD)?1:0); break;
     case '\t': rv=space2tabs(&tx,&txsz,&sln,-1,s1?atoi(s1):SENDMSGTOCED(currentEdit, SCI_GETTABWIDTH, 0, 0),0); break;
     case '|': rv=insertclipboardcolumn(&tx,&txsz,&sln,clip,p1diff); break;
     case 'W':
@@ -5091,6 +5133,7 @@ EXTERNC PFUNCPLUGINCMD pfrewraptext(void)          { convertall('w',CAFLAG_DENYB
 EXTERNC PFUNCPLUGINCMD pflineupcomma(void)         { convertall(',',CAFLAG_DENYBLOCK|CAFLAG_EXTENDTOLINES|CAFLAG_REQUIREMULTILINES,",",NULL,NULL,NULL);}
 EXTERNC PFUNCPLUGINCMD pflineupequals(void)        { convertall(',',CAFLAG_DENYBLOCK|CAFLAG_EXTENDTOLINES|CAFLAG_REQUIREMULTILINES,"=",NULL,NULL,NULL);}
 EXTERNC PFUNCPLUGINCMD pflineupclipboard(void)     { convertall(',',CAFLAG_DENYBLOCK|CAFLAG_EXTENDTOLINES|CAFLAG_REQUIREMULTILINES|CAFLAG_REQUIRECLIPBOARDTEXT1CHAR,NULL,NULL,NULL,NULL);}
+EXTERNC PFUNCPLUGINCMD pflineuppipe(void)          { convertall(',',CAFLAG_DENYBLOCK|CAFLAG_EXTENDTOLINES|CAFLAG_REQUIREMULTILINES|CAFLAG_LINEUPPAD,"|",NULL,NULL,NULL);}
 EXTERNC PFUNCPLUGINCMD pfinsertclipboardcolumn(void){convertall('|',CAFLAG_DENYBLOCK|CAFLAG_EXTENDTOLINES|CAFLAG_REQUIREMULTILINES|CAFLAG_REQUIRECLIPBOARDTEXT,NULL,NULL,NULL,NULL);}
 EXTERNC PFUNCPLUGINCMD pfemptyundobuffer(void){ INT_CURRENTEDIT; GET_CURRENTEDIT; SENDMSGTOCED(currentEdit, SCI_EMPTYUNDOBUFFER, 0, 0);}
 EXTERNC PFUNCPLUGINCMD pfsubmitHTML(void)     { convertall('3',CAFLAG_DENYBLOCK|CAFLAG_DENYBINARY|CAFLAG_GETALLWHENNOSELECTION,"W3C-HTMLValidator.htm\0Extra unused space for l33t haxors to specify their own filenames\0","temp.htm\0Extra unused space for l33t haxors to specify their own filenames\0",NULL,NULL); }
@@ -7247,6 +7290,7 @@ struct FuncItem funcItem[]={
 {NPPTEXT("E:Split lines at (clipboard character) or , (C)"),pfsplitlinesatchc,0,FALSE NPPPLUGINACCELERATOR(NULL)},
 {NPPTEXT("E:Line up multiple lines by (,)"),pflineupcomma,0,FALSE NPPPLUGINACCELERATOR(NULL)},
 {NPPTEXT("E:Line up multiple lines by (=)"),pflineupequals,0,FALSE NPPPLUGINACCELERATOR(NULL)},
+{NPPTEXT("E:Line up multiple lines by (|) Markdown table"),pflineuppipe,0,FALSE NPPPLUGINACCELERATOR(NULL)},
 {NPPTEXT("E:Line up multiple lines by (Clipboard Character)"),pflineupclipboard,0,FALSE NPPPLUGINACCELERATOR(NULL)},
 {NPPTEXT("E:-"),pfdummy,0,FALSE NPPPLUGINACCELERATOR(NULL)},
 {NPPTEXT("E:Unwrap Text"),pfunwraptext,0,FALSE NPPPLUGINACCELERATOR(NULL)},

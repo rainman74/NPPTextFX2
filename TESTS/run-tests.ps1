@@ -401,6 +401,24 @@ function Test-PluginSuite([string]$label) {
     } finally { Close-TestInstance $inst }
   }
 
+  Invoke-Test 'Line up Markdown table with UTF-8 cells and padding' {
+    $inst = New-TestInstance
+    try {
+      $fullwidthComma = [string][char]0xFF0C
+      Set-Document $inst ("a${fullwidthComma}b|c`r`nxy|d`r`n")
+      $len = [int][W32]::SciMsg($inst.Editor, 2006)
+      Select-Range $inst 0 $len
+      Invoke-EditorCommand $inst 'Line up multiple lines by (|) Markdown table'
+      Assert-Equal (Get-Document $inst) ("a${fullwidthComma}b |c`r`nxy   |d`r`n") 'UTF-8 width and one-space padding'
+      # Leading pipes must stay at column 0 while later pipes get padding.
+      Set-Document $inst "|a|b|`r`n|xy|z|`r`n"
+      $len = [int][W32]::SciMsg($inst.Editor, 2006)
+      Select-Range $inst 0 $len
+      Invoke-EditorCommand $inst 'Line up multiple lines by (|) Markdown table'
+      Assert-Equal (Get-Document $inst) "|a  |b |`r`n|xy |z |`r`n" 'Markdown table padding'
+    } finally { Close-TestInstance $inst }
+  }
+
   Invoke-Test 'Reindent C++ code, Line up comma and UUdecode edge cases' {
     $inst = New-TestInstance
     try {

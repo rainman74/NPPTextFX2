@@ -23,6 +23,9 @@ plugin:
 - hardened path construction and plugin configuration handling
 - avoided the `fprintf` format-string issue in the (currently hidden) W3C
   validator command
+- made line-up commands UTF-8 aware and added
+  `Line up multiple lines by (|) Markdown table`, which keeps at least one
+  space before every non-leading pipe (addresses issues #68 and #69)
 
 ## Requirements
 
@@ -57,6 +60,23 @@ The plugin stores its settings in Notepad++'s plugin configuration directory:
 
 - portable/local Notepad++: `<Notepad++>\plugins\config\NppTextFX.ini`
 - installed Notepad++: `%APPDATA%\Notepad++\plugins\Config\NppTextFX.ini`
+
+## Lining up columns and Markdown tables
+
+The **TextFX Edit** menu contains several ways to align columns:
+
+- `Line up multiple lines by (,)` and `Line up multiple lines by (=)` for the
+  common separators
+- `Line up multiple lines by (|) Markdown table` for Markdown tables; the
+  leading pipe is left at column 0 and every other pipe gets at least one
+  space before it
+- `Line up multiple lines by (Clipboard Character)` for any other single
+  character: copy that character to the clipboard (exactly one character),
+  select the lines and run the command
+
+The line-up commands count UTF-8 characters by their display width, so
+multibyte characters (for example a fullwidth comma) no longer shift the
+columns.
 
 ## Changes from the original TextFX
 
