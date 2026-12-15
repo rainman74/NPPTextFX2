@@ -12,8 +12,7 @@ builds from one code base.
 
 ## Current version
 
-Version 3.0.0 includes the first code-review and robustness pass over the
-plugin:
+Version 3.0.0 includes the following fixes and improvements:
 
 - fixed Find/Replace buffer handling and wrap-around search
 - fixed single-character selection handling for Mark Word and Indent Lines
