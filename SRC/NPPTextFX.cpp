@@ -2171,7 +2171,7 @@ EXTERNC unsigned strcatspacel(char *dest,const char *source,size_t n) {
 // new feature: insert text after comma number
 EXTERNC unsigned insertclipboardcolumn(char **dest,unsigned *destsz,unsigned *destlen,const char *search,int offset1) {
   unsigned n=0,lnew,lsearch;
-  char *d,*end,*cmd,*newst; char nbuf[32],buf[32];
+  char *d,*end,*cmd,*newst; char nbuf[32]; char *buf=NULL; unsigned bufsz=0;
   const char *stmp;
 #define lold 0
   unsigned flags;
@@ -2207,8 +2207,7 @@ EXTERNC unsigned insertclipboardcolumn(char **dest,unsigned *destsz,unsigned *de
           else if (cmd[chn2]=='-') cdx=-1;
           cstart *= atoi(strtokX(cmd,&uIndex,"+-"));
           cdx    *= atoi(strtokX(cmd,&uIndex,"+-"));
-          memcpy(buf,"0",2);
-          search=buf;
+          search="0";
           freesafe(cmd,"insertclipboardcolumn");
         }
         if (!cdx) cdx=1;
@@ -2231,8 +2230,17 @@ EXTERNC unsigned insertclipboardcolumn(char **dest,unsigned *destsz,unsigned *de
         }
         if (flags&FLAG_END) {
           if (offset>0) {
-            lnew=strcatspacel(buf,newst,offset);
+            unsigned textlen=lnew, need;
+            const char *text=newst;
+            if (textlen > (unsigned)-1 - (unsigned)offset - 1) goto failbreak;
+            need=(unsigned)offset+textlen+1;
+            armreallocsafe(&buf,&bufsz,need,ARMSTRATEGY_MAINTAIN,0,"insertclipboardcolumn");
+            if (!buf) goto failbreak;
+            memset(buf,' ',(size_t)offset);
+            memcpy(buf+offset,text,textlen);
+            buf[need-1]='\0';
             newst=buf;
+            lnew=need-1;
             offset=chn;
           } else if (offset>=0 || chn>= (unsigned)(-offset)) {
             offset+=chn;
@@ -2259,6 +2267,7 @@ EXTERNC unsigned insertclipboardcolumn(char **dest,unsigned *destsz,unsigned *de
     }
   }
 failbreak:
+  if (buf) freesafe(buf,"insertclipboardcolumn");
   return(n);
 #undef lold
 }
@@ -2850,7 +2859,7 @@ EXTERNC unsigned reindentcode(char **dest,unsigned *destsz,unsigned *destlen,int
       parenct=1;
       break;
     case 5: // end of line
-      if (*(dp-1)=='\\' && (*d=='#' || tempindent)) tempindent=2;
+      if (dp>*dest && *(dp-1)=='\\' && (*d=='#' || tempindent)) tempindent=2;
       dp+=(*dp=='\r' && dp[1]=='\n')?2:1;
       for(d=dp; *dp=='\t'; dp++); // d=bol, dp=curpos
       lold=dp-d;
@@ -2982,10 +2991,7 @@ EXTERNC unsigned lineup(char **dest,unsigned *destsz,unsigned *destlen,char lch,
                 if (tabnol>tabno) {
                   flags |= FLAG_QUIT;
                   if (!pass) { // calculate the maximum tab
-                    do {
-                      d--;
-                    } while(isspace(*d) && d>=dp);
-                    d++;
+                    while (d>dp && isspace((unsigned char)d[-1])) d--;
                     if (mxpos<(unsigned)(d-dp) || mxpos==(unsigned)-1) mxpos=d-dp;
                   } else {   //apply the minimum tab, shrinking extra spaces if necessary
                     if ((unsigned)(d-dp)>mxpos) {
@@ -3118,7 +3124,13 @@ EXTERNC unsigned submitW3C(char **dest,unsigned *destsz,unsigned *destlen,const 
       memstrtran(dest,destsz,destlen,NULL,"\r\n",2,"\n",1);
       strchrstrans(dest,destsz,destlen,NULL,"&<>\"",4,",&&amp;,<&lt;,>&gt;,\"&quot;,");
       if (*dest) {
-        fprintf(fp,buf1,*dest);
+        const char *tp=buf1,*ph;
+        while ((ph=strstr(tp,"%s"))) {
+          fwrite(tp,1,(size_t)(ph-tp),fp);
+          fputs(*dest,fp);
+          tp=ph+2;
+        }
+        fputs(tp,fp);
         fclose(fp);
         ShellExecute(g_nppData._nppHandle,"open",szPath,NULL,".",0);
       } else MessageBoxFree(g_nppData._nppHandle,smprintf("Unable to execute:\r\n%s",szPath),PLUGIN_NAME,MB_OK|MB_ICONINFORMATION);
@@ -3135,19 +3147,20 @@ int g_fcmpnocase=0,g_fcmpascending=1;
 // compares up to the end of a line or end of string starting at column
 EXTERNC int QSORT_FCMP fcmpline(const void *ax,const void *bx) {
   char *a=*((char **)ax);char *b=*((char **)bx);
-  int p,q,dif=0;
+  int dif=0;
   unsigned tempcolumn;
 
   for(tempcolumn=g_fcmpcolumn; tempcolumn; tempcolumn--,a++,b++) {
-    if (!*a || !*b || *a=='\r' || *a=='\n' || *b=='\r' || *b=='\n') return(0); //if either line is not long enough, pretend equal
+    if (!*a || !*b || *a=='\r' || *a=='\n' || *b=='\r' || *b=='\n') break;
   }
-  while(*a && *b) {
-    dif=g_fcmpnocase?(toupper(*a)-toupper(*b)):(*a-*b);
-    q=(*b=='\r' || *b=='\n'); // here's a case where short-circuit logic makes us separate this out
-    if ((p=(*a=='\r' || *a=='\n')) || q) {
-      if (p&&q) dif=0;
+  while(1) {
+    int aend=(!*a || *a=='\r' || *a=='\n');
+    int bend=(!*b || *b=='\r' || *b=='\n');
+    if (aend || bend) {
+      dif=(aend&&bend)?0:(aend?-1:1);
       break;
     }
+    dif=g_fcmpnocase?(toupper((unsigned char)*a)-toupper((unsigned char)*b)):((unsigned char)*a-(unsigned char)*b);
     if (dif) break;
     a++;
     b++;
@@ -3454,20 +3467,17 @@ EXTERNC unsigned uudecode(char **dest,unsigned *destsz,unsigned *destlen) {
     end=(unsigned char *)(*dest)+*destlen;
     while(d<end) {
       if (*d>=33 && *d<='M') {
-        for(linelen=*d-32,d++; linelen;  ) {
+        for(linelen=*d-32,d++; linelen && (end-d)>=4; ) {
           cp=collector;
-          *cp=((*d-32)&0x3F)<<2; // 6 bits
-          d++;
-          *cp |= ((*d-32)>>4)&0x3; // +2 bits leaving 4 bits
+          *cp=((d[0]-32)&0x3F)<<2; // 6 bits
+          *cp |= ((d[1]-32)>>4)&0x3; // +2 bits leaving 4 bits
           cp++;
-          *cp=((*d-32)&0xF)<<4; // 4 bits
-          d++;
-          *cp |= ((*d-32)>>2)&0xF; // +4 bits leaving 2
+          *cp=((d[1]-32)&0xF)<<4; // 4 bits
+          *cp |= ((d[2]-32)>>2)&0xF; // +4 bits leaving 2
           cp++;
-          *cp=((*d-32)&0x3)<<6; // 2 bits
-          d++;
-          *cp |= ((*d-32)&0x3F); // +6 bits
-          d++;
+          *cp=((d[2]-32)&0x3)<<6; // 2 bits
+          *cp |= ((d[3]-32)&0x3F); // +6 bits
+          d+=4;
           memcpyarmsafe(&newdest,&newsz,&newlen,(char *)collector,(linelen>3?3:linelen),"uudecode");
           n++;
           linelen=linelen>3?linelen-3:0;
@@ -4520,36 +4530,45 @@ doit:
 	  static bool hasConfigPath = false;
 
 	  if (!hasConfigPath) {
-	#ifdef NPP_UNICODE
+		// NPPM_GETPLUGINSCONFIGDIR always uses Notepad++'s TCHAR, which is wchar_t.
+		// Notepad++ is a Unicode application, so the buffer has to be wide even in
+		// the ANSI plugin builds.
 		wchar_t szConfigPathW[MAX_PATH];
+		szConfigPathW[0]=L'\0';
 		BOOL result = (BOOL)SendMessage(g_nppData._nppHandle, NPPM_GETPLUGINSCONFIGDIR, MAX_PATH, (LPARAM) &szConfigPathW[0]);
-	#else
-		BOOL result = (BOOL)SendMessage(g_nppData._nppHandle, NPPM_GETPLUGINSCONFIGDIR, MAX_PATH, (LPARAM) &szConfigPath[0]);
-	#endif
 		if (result == FALSE) {	//npp doesnt support config dir or something else went wrong (ie too small buffer)
-			char * endFile = szConfigPath+GetModuleFileName(g_hInstance, szConfigPath, sizeof(szConfigPath));
-			char * noFile = memchrX(endFile-1,szConfigPath-1,'\\');	// C:\Program Files\Notepad++\plugins
-			*noFile = 0;
+			DWORD len=GetModuleFileName(g_hInstance, szConfigPath, sizeof(szConfigPath));
+			if (len==0 || len>=sizeof(szConfigPath)) szConfigPath[0]='\0';
+			else {
+				szConfigPath[len]='\0';
+				char * noFile = memchrX(szConfigPath+len-1,szConfigPath-1,'\\');	// C:\Program Files\Notepad++\plugins
+				if (noFile>=szConfigPath) *noFile='\0'; else szConfigPath[0]='\0';
+			}
 		} else {
-			//if Unicode then convert to ANSI
-	#ifdef NPP_UNICODE
-			WideCharToMultiByte(CP_ACP, 0, szConfigPathW, -1, szConfigPath, MAX_PATH, NULL, NULL);
-	#endif
+			if (WideCharToMultiByte(CP_ACP, 0, szConfigPathW, -1, szConfigPath, sizeof(szConfigPath), NULL, NULL)==0) szConfigPath[0]='\0';
 		}
 
-        char *szTip1=szPath+GetModuleFileName(g_hInstance, szPath, sizeof(szPath)); // C:\Program Files\Notepad++\plugins\NPPTextFX.DLL
-	    char *ext=memchrX(szTip1-1,szPath-1,'.');
-	    *ext = 0;	//remove extension
-	    char *szFilename=memchrX(szTip1-1,szPath-1,'\\');	//-1 to include backslash
-	    strcat(szConfigPath, szFilename);
+		DWORD pathLen=GetModuleFileName(g_hInstance, szPath, sizeof(szPath));
+		char *szFilename=NULL;
+		if (pathLen>0 && pathLen<sizeof(szPath) && szConfigPath[0]) {
+			szPath[pathLen]='\0';
+			char *ext=memchrX(szPath+pathLen-1,szPath-1,'.');
+			if (ext>=szPath) *ext='\0';	//remove extension
+			szFilename=memchrX(szPath+pathLen-1,szPath-1,'\\');	//-1 to include backslash
+			if (szFilename<szPath) szFilename=NULL;
+		}
+		if (szFilename) {
+			size_t baseLen=strlen(szConfigPath), addLen=strlen(szFilename);
+			if (baseLen+addLen<sizeof(szConfigPath)) memcpy(szConfigPath+baseLen,szFilename,addLen+1);
+			else szConfigPath[0]='\0';
+		} else szConfigPath[0]='\0';
 
 		hasConfigPath = true;
 	  }
 
-      //char *szTip2=memchrX(szTip1-1,szPath-1,'.');                                // C:\Program Files\Notepad++\plugins\NPPTextFX
-	  char *szTip2=szConfigPath+strlen(szConfigPath);                                   // C:\Program Files\Notepad++\plugins\NPPTextFX
-      char *szTip3=memchrX(szTip2-1,szConfigPath-1,'\\');                               // C:\Program Files\Notepad++\plugins
-      char *szTip4=memchrX(szTip3-1,szConfigPath-1,'\\');                               // C:\Program Files\Notepad++
+      char *szTip2=szConfigPath+strlen(szConfigPath);                                   // C:\Program Files\Notepad++\plugins\NPPTextFX
+      char *szTip3=(szTip2>szConfigPath)?memchrX(szTip2-1,szConfigPath-1,'\\'):szConfigPath-1;                               // C:\Program Files\Notepad++\plugins
+      char *szTip4=(szTip3>=szConfigPath)?memchrX(szTip3-1,szConfigPath-1,'\\'):szConfigPath-1;                               // C:\Program Files\Notepad++
       nFolder&=0xFF;
       if (szTip4>szConfigPath) switch(nFolder) { // >= would allow zero length szTip4 which we want to discard
       case CSIDLX_TEXTFXINIFILE:
@@ -4562,13 +4581,18 @@ doit:
         break;
       case CSIDLX_TEXTFXDATA:
 	  {
-	    static char tidyPath[MAX_PATH];
-		GetModuleFileName(g_hInstance, tidyPath, sizeof(tidyPath));
-		char *pch = strrchr(tidyPath, '\\');
-		*pch = '\0';
-		
-		strcat(tidyPath, "\\Config\\tidy");
-        strncpyarmsafe(pszFolder,puFolderSz,&uFolderLen,tidyPath,sizeof(tidyPath),"NPPGetSpecialFolderLocationarm");
+	    char tidyPath[MAX_PATH];
+		DWORD len=GetModuleFileName(g_hInstance, tidyPath, sizeof(tidyPath));
+		if (len>0 && len<sizeof(tidyPath)) {
+			tidyPath[len]='\0';
+			char *pch = strrchr(tidyPath, '\\');
+			if (pch) {
+				*pch = '\0';
+				if (strlen(tidyPath)+strlen("\\Config\\tidy")+1<=sizeof(tidyPath)) strcat(tidyPath, "\\Config\\tidy");
+				else tidyPath[0]='\0';
+			} else tidyPath[0]='\0';
+		} else tidyPath[0]='\0';
+        if (tidyPath[0]) strncpyarmsafe(pszFolder,puFolderSz,&uFolderLen,tidyPath,strlen(tidyPath),"NPPGetSpecialFolderLocationarm");
         break;
 	  }
 	  //the following cases are illegal!
@@ -4583,7 +4607,7 @@ doit:
       } //MessageBoxFree(0,smprintf("Command:%u %s\r\n%s\r\n%s",nFolder,szAppend,*pszFolder,szPath),"", MB_OK|MB_ICONWARNING);
     } else SHGetSpecialFolderLocationarm(nFolder,pszFolder,puFolderSz,&uFolderLen);
   }
-  if (szAppend && *pszFolder) {
+  if (szAppend && *pszFolder && uFolderLen) {
     if (!uFolderLen || (*szAppend!='\\' && (*pszFolder)[uFolderLen-1]!='\\')) strcpyarmsafe(pszFolder,puFolderSz,&uFolderLen,"\\","NPPGetSpecialFolderLocationarm");
     else if (*szAppend=='\\' && (*pszFolder)[uFolderLen-1]=='\\') uFolderLen--; // prevent double \\ in paths
     strcpyarmsafe(pszFolder,puFolderSz,&uFolderLen,szAppend,"NPPGetSpecialFolderLocationarm"); //MessageBoxFree(g_nppData._nppHandle,smprintf("%s\r\n%s",*pszFolder,szAppend),PLUGIN_NAME, MB_OK|MB_ICONSTOP);
@@ -4678,11 +4702,10 @@ EXTERNC BOOL bracematch(INT_CURRENTEDIT, unsigned *curpos1,unsigned *matchpos1,u
   char BKTS[]="{}()[]<>";
   if (currentEdit==INVALID_CURRENT_EDIT) GET_CURRENTEDIT;
   unsigned curpos=SENDMSGTOCED(currentEdit, SCI_GETCURRENTPOS, 0, 0);
-  if (SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, 0)>1) {
+  if (SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, 0)>0) {
     unsigned anchor; if ((anchor=SENDMSGTOCED(currentEdit, SCI_GETANCHOR, 0, 0))==curpos+1) curpos=anchor;
   }
-  char bracebuf[3]; char *bkt; struct TextRange tr; tr.chrg.cpMin=curpos-1; tr.chrg.cpMax=curpos+1; tr.lpstrText=bracebuf;
-  if (tr.chrg.cpMin<0) tr.chrg.cpMin=0;
+  char bracebuf[3]={0,0,0}; char *bkt; struct TextRange tr; tr.chrg.cpMin=(curpos>0)?(Sci_Position)curpos-1:0; tr.chrg.cpMax=(Sci_Position)curpos+1; tr.lpstrText=bracebuf;
   int textlen=SENDMSGTOCED(currentEdit, SCI_GETLENGTH, 0, 0);
   if (tr.chrg.cpMax>textlen) tr.chrg.cpMax=textlen;
   unsigned sln; if ((sln=SENDMSGTOCED(currentEdit, SCI_GETTEXTRANGE, 0, &tr))<1) return(FALSE);
@@ -5124,7 +5147,7 @@ EXTERNC PFUNCPLUGINCMD pfsplitlinesatchc(void)  { convertall('~',CAFLAG_DENYBLOC
 // SUBSECTION: Multiline menu functions
 EXTERNC PFUNCPLUGINCMD pfindentlines(void)    {
   INT_CURRENTEDIT; GET_CURRENTEDIT;
-  if (SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, 0)>1 /*&& !SENDMSGTOCED(currentEdit, SCI_SELECTIONISRECTANGLE, 0, 0)*/) {
+  if (SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, 0)>0 /*&& !SENDMSGTOCED(currentEdit, SCI_SELECTIONISRECTANGLE, 0, 0)*/) {
     convertall('i',CAFLAG_EXTENDTOLINES|CAFLAG_DENYBLOCK/*|CAFLAG_GETCURLINEWHENNOSELECTION*/,NULL,NULL,NULL,NULL);
   } else SENDMSGTOCED(currentEdit, SCI_TAB,0,0);
 }
@@ -5380,12 +5403,12 @@ EXTERNC void MarkWordFind(int dir) {
   unsigned curpos=SENDMSGTOCED(currentEdit, SCI_GETCURRENTPOS, 0, 0);
   unsigned p1=SENDMSGTOCED(currentEdit, SCI_GETSELECTIONSTART, 0, 0);
   unsigned p2=SENDMSGTOCED(currentEdit, SCI_GETSELECTIONEND, 0, 0);
-  unsigned sellen; if ((sellen=SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, 0))<=1) {
+  unsigned sellen; if ((sellen=SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, 0))==0) {
     unsigned word1=SENDMSGTOCED(currentEdit, SCI_WORDSTARTPOSITION, curpos, TRUE);
     unsigned word2=SENDMSGTOCED(currentEdit, SCI_WORDENDPOSITION, curpos, TRUE);
     if (word1 != word2) SENDMSGTOCED(currentEdit, SCI_SETSEL, dir<0?word2:word1,dir<0?word1:word2);
     //MessageBoxFree(g_nppData._nppHandle,smprintf("sellen:%u word1:%u word2:%u",sellen,word1,word2),PLUGIN_NAME, MB_OK|MB_ICONINFORMATION);
-  } else if ((p1>0 || dir>0) && (tr.lpstrText=(char *)mallocsafe(sellen,"MarkWordFind"))) {
+  } else if ((p1>0 || dir>0) && (tr.lpstrText=(char *)mallocsafe(sellen+1,"MarkWordFind"))) {
     SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, tr.lpstrText);
     tr.chrg.cpMin=dir<0?p1:p2; tr.chrg.cpMax=dir<0?0:SENDMSGTOCED(currentEdit, SCI_GETLENGTH, 0, 0);
     //MessageBoxFree(g_nppData._nppHandle,smprintf("cpMin:%u cpMax:%u text:%s",tr.chrg.cpMin,tr.chrg.cpMax,tr.lpstrText),PLUGIN_NAME, MB_OK|MB_ICONINFORMATION);
@@ -5652,6 +5675,10 @@ EXTERNC PFUNCPLUGINCMD pfvizshowmorelines(void){
 }
 
 EXTERNC PFUNCPLUGINCMD pfvizsequencenext(void){
+  if (!g_pszVizSequence) {
+    MessageBox(g_nppData._nppHandle,"You have not performed any show hide operations since your last Show All-Reset Lines",PLUGIN_NAME, MB_OK|MB_ICONINFORMATION);
+    return;
+  }
   INT_CURRENTEDIT; GET_CURRENTEDIT;
   int curpos=SENDMSGTOCED(currentEdit, SCI_GETCURRENTPOS, 0, 0);
   int curline=SENDMSGTOCED(currentEdit, SCI_LINEFROMPOSITION,curpos,0);
@@ -5719,14 +5746,14 @@ EXTERNC PFUNCPLUGINCMD pfvizselectassequence(void){
   INT_CURRENTEDIT; GET_CURRENTEDIT;
   char *rv;
   unsigned st,ln;
-  if ((st=SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, NULL))>1 && (rv=(char *)mallocsafe(st,"pfvizselectassequence")) ) {
+  if ((st=SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, NULL))>0 && (rv=(char *)mallocsafe(st+1,"pfvizselectassequence")) ) {
         SENDMSGTOCED(currentEdit, SCI_GETSELTEXT, 0, rv);
         if ((ln=strlen(rv))) {
           while(ln && (rv[ln-1]=='\r' || rv[ln-1]=='\n')) rv[--ln]='\0'; // trim off eol that the user may or may not have included
       if ((ln=strlen(rv))) {
         if (g_pszVizSequence) freesafe(g_pszVizSequence,"pfvizselectassequence");
         g_pszVizSequence=rv;
-        g_uVizSz=st;
+        g_uVizSz=st+1;
         g_uVizLen=ln;
         strcpyarmsafe(&g_pszVizSequence,&g_uVizSz,&g_uVizLen,"\r\n","pfvizselectassequence"); // guarantee a \r\n ending
         pfvizsequencestart();
@@ -7424,9 +7451,41 @@ EXTERNC BOOL RefreshTextFXMenuLabels(void) {
   return TRUE;
 }
 
+// Cleanup that talks to Notepad++ or performs file I/O must not run inside
+// DllMain (loader lock). Notepad++ sends NPPN_SHUTDOWN while its windows are
+// still alive, which is the safe place for it.
+static BOOL g_fShutdownCleanupDone=FALSE;
+EXTERNC void CleanupPluginResources(void) {
+  if (g_fShutdownCleanupDone) return;
+  g_fShutdownCleanupDone=TRUE;
+  NPPSubclassProc_close(); freeallIDLOOKUP();
+  iniSaveSettings(TRUE);
+  if (g_fLoadonce) { CloseHandle(g_fLoadonce); g_fLoadonce=NULL; }
+#if ENABLE_FINDREPLACE
+  PopFindReplaceDlgDestroy();
+  PopFindReplaceDlgInit(TRUE);
+#endif
+  DelTempsList();
+  if (g_pszVizSequence) {
+    freesafe(g_pszVizSequence,"CleanupPluginResources");
+    g_pszVizSequence=NULL;
+    g_uVizSz=g_uVizLen=0;
+    g_uVisPos=0;
+  }
+  CapsTablesWStop(1);
+#if ENABLE_TIDYDLL
+  control_tidy(TRUE);
+  if (g_szTidyDLL_error) { freesafe(g_szTidyDLL_error,"CleanupPluginResources"); g_szTidyDLL_error=NULL; }
+#endif
+#ifdef mallocsafeinit
+  mallocsafedone(); // must be after any safe calls
+#endif
+}
+
 // If you don't need get the notification from Notepad++,
 // just let it be empty.
 extern "C" __declspec(dllexport) void beNotified(struct SCNotification *notifyCode) {
+  if (g_fShutdownCleanupDone) return;
   static unsigned runonce=0;
   static unsigned prevline;
   static BOOL block=FALSE;
@@ -7459,6 +7518,9 @@ if (!block) { // with enough delay, beNotified ends up rentrant
 #endif
   }
   switch (notifyCode->nmhdr.code) {
+  case NPPN_SHUTDOWN:
+    CleanupPluginResources();
+    break;
   case SCN_UPDATEUI:
     kscapital=(GetAsyncKeyState(VK_CAPITAL)&0x8000)?TRUE:FALSE;
     if (funcItem[g_miBlockOverwrite]._init2Check || kscapital) {
@@ -7777,23 +7839,10 @@ BOOL APIENTRY DllMain(HINSTANCE hInst, DWORD reason, LPVOID lpvReserved) {
     break;
   case DLL_PROCESS_DETACH:
     //MessageBox(0 , "DLL_PROCESS_DETACH",PLUGIN_NAME, MB_OK|MB_ICONINFORMATION);
-    NPPSubclassProc_close(); freeallIDLOOKUP();
-    iniSaveSettings(/*g_pszPluginpath,*/TRUE);
-    if (g_fLoadonce) CloseHandle(g_fLoadonce);
-#if ENABLE_FINDREPLACE
-    PopFindReplaceDlgInit(TRUE/*,g_pszPluginpath*/);
-#endif
-    DelTempsList();
-    //freesafe(g_pszPluginpath,"DllMain-g_pszPluginpath");
-    if (g_pszVizSequence) freesafe(g_pszVizSequence,"DllMain");
-    CapsTablesWStop(1);
-#if ENABLE_TIDYDLL
-    control_tidy(TRUE);
-    if (g_szTidyDLL_error) freesafe(g_szTidyDLL_error,"DllMain-g_szTidyDLL_error");
-#endif
-#ifdef mallocsafeinit
-    mallocsafedone(); // must be after any safe calls
-#endif
+    // The real cleanup runs from beNotified(NPPN_SHUTDOWN) because it calls
+    // Notepad++ windows and does file I/O. Doing that here would run under the
+    // loader lock, which can deadlock during process termination.
+    if (g_fLoadonce) { CloseHandle(g_fLoadonce); g_fLoadonce=NULL; }
     break;
   case DLL_THREAD_ATTACH:
     break;

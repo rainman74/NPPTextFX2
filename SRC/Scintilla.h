@@ -24,17 +24,9 @@ int Scintilla_LinkLexers(void);
 
 // Here should be placed typedefs for uptr_t, an unsigned integer type large enough to
 // hold a pointer and sptr_t, a signed integer large enough to hold a pointer.
-// May need to be changed for 64 bit platforms.
-#if _MSC_VER >= 1300
-#include <BaseTsd.h>
-#endif
-#ifdef MAXULONG_PTR
-typedef ULONG_PTR uptr_t;
-typedef LONG_PTR sptr_t;
-#else
-typedef unsigned long uptr_t;
-typedef long sptr_t;
-#endif
+#include <stdint.h>
+typedef uintptr_t uptr_t;
+typedef intptr_t sptr_t;
 
 #include "Sci_Position.h"
 
@@ -719,7 +711,7 @@ struct NotifyHeader {
 	// but most clients of Scintilla.h do not have this type visible.
 	//WindowID hwndFrom;
 	void *hwndFrom;
-	unsigned int idFrom;
+	uptr_t idFrom;
 	unsigned int code;
 };
 
@@ -746,6 +738,7 @@ struct SCNotification {
 	Sci_Position annotationLinesAdded;	// SCN_MODIFIED with SC_MOD_CHANGEANNOTATION
 	int updated;	// SCN_UPDATEUI
 	int listCompletionMethod; // SCN_AUTOCSELECTION, SCN_AUTOCCOMPLETED, SCN_USERLISTSELECTION
+	int characterSource;	/* SCN_CHARADDED */
 };
 
 // Deprecation section listing all API features that are deprecated and will

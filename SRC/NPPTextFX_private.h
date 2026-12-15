@@ -5,14 +5,14 @@
 #define NPPTEXTFX_PRIVATE_H
 
 /* VERSION DEFINITIONS */
-#define VER_STRING	"0.1.1.1"
-#define VER_MAJOR	0
-#define VER_MINOR	1
-#define VER_RELEASE	1
-#define VER_BUILD	1
+#define VER_STRING	"3.0.0.0"
+#define VER_MAJOR	3
+#define VER_MINOR	0
+#define VER_RELEASE	0
+#define VER_BUILD	0
 #define COMPANY_NAME	"Chris Severance"
-#define FILE_VERSION	"1.0"
-#define FILE_DESCRIPTION	"NPPTextFX plugin for Notepad++ compiled in Dev-C++ IDE"
+#define FILE_VERSION	"3.0.0"
+#define FILE_DESCRIPTION	"NPPTextFX plugin for Notepad++"
 #define INTERNAL_NAME	"NPPTextFX"
 #define LEGAL_COPYRIGHT	"(C) 2005"
 #define LEGAL_TRADEMARKS	"http://www.gnu.org/copyleft/lesser.html"

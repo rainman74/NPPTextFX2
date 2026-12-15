@@ -163,10 +163,10 @@ static void GetWindowTextUTF8arm(HWND hwndEditor,HWND hwndControl,char **ppBufA,
     SENDMSGTOED(hwndControl, SCI_SETEOLMODE, iEolMode, 0);
     SENDMSGTOED(hwndControl, SCI_CONVERTEOLS, iEolMode, 0);
   }
-  tsize_t uBufLenA=SENDMSGTOED(hwndControl, SCI_GETLENGTH, 0, 0)+1, tuBufsz=puBufsz?*puBufsz:0, tuBufLenA=puBufLenA?*puBufLenA:0;
-  armreallocsafe(ppBufA,&tuBufsz,tuBufLenA,ARMSTRATEGY_MAINTAIN,0,"strdupGetWindowText");
+  tsize_t uBufLenA=SENDMSGTOED(hwndControl, SCI_GETLENGTH, 0, 0)+1, tuBufsz=puBufsz?*puBufsz:0;
+  armreallocsafe(ppBufA,&tuBufsz,uBufLenA,ARMSTRATEGY_MAINTAIN,0,"strdupGetWindowText");
   if (puBufsz) *puBufsz = tuBufsz;
-  if (*ppBufA) *puBufLenA=SENDMSGTOED(hwndControl, SCI_GETTEXT, uBufLenA, *ppBufA);
+  if (*ppBufA && puBufLenA) *puBufLenA=SENDMSGTOED(hwndControl, SCI_GETTEXT, uBufLenA, *ppBufA);
 }
 
 #ifndef SCMOD_NORM
@@ -240,6 +240,7 @@ static void HistoryLoadStrings(struct _FINDHIST *pHist,HWND hwndCB,LPCSTR szTitl
         UCS2FromUTF8(pHist->pszBuf[i],pHist->puBufLen[i],szBufW2,NELEM(szBufW2),FALSE,NULL);
         szBufW2[NELEM(szBufW2)-1]=L'\0';
         snwprintf(szBufW,NELEM(szBufW),L"%2uw: %s",i+1,szBufW2);
+        szBufW[NELEM(szBufW)-1]=L'\0';
         cbiW.mask=CBEIF_TEXT;
         cbiW.iItem=-1;
         cbiW.pszText=szBufW;
@@ -897,9 +898,9 @@ static INT_PTR CALLBACK FindReplaceDlgProc(HWND hDlg, UINT message,WPARAM wParam
 #endif
       break;
     case IDC_PSHSWAP: {
-        char *szBufRepl=NULL; size_t uBufReplSz=0,uBufReplLen;
+        char *szBufRepl=NULL; size_t uBufReplSz=0,uBufReplLen=0;
         GetWindowTextUTF8arm(NULL,GetDlgItem(hDlg,IDC_EDTREPLACE),&szBufRepl,&uBufReplSz,&uBufReplLen); if (!szBufRepl) break;
-        char *szBufFind=NULL; size_t uBufFindSz=0,uBufFindLen;
+        char *szBufFind=NULL; size_t uBufFindSz=0,uBufFindLen=0;
         GetWindowTextUTF8arm(NULL,GetDlgItem(hDlg,IDC_EDTFIND),&szBufFind,&uBufFindSz,&uBufFindLen);
         if (szBufFind) {
           SetWindowTextUTF8(pfr,GetDlgItem(hDlg,IDC_EDTFIND),szBufRepl,uBufReplLen,-1);
@@ -1100,13 +1101,15 @@ static BOOL PopFindFindText(LPFINDREPLACEX pfr,BOOL fReplacing) {
         if (pfr->PersistentFlags&FRP_UP) {
           if (epTargEnd<pfr->ep1) {
             pfr->eprpHead=pfr->eprpTail=SENDMSGTOED(pfr->hwndEditor, SCI_GETTEXTLENGTH, 0, 0);
-            //if (!(pfr->InternalFlags&(FRI_INVISIBLE|FRI_INVISIBLEONESHOT))) SENDMSGTOED(pfr->hwndEditor, SCI_GOTOPOS, pfr->eprpHead, 0);
+            // For visible searches the next iteration derives the range from the
+            // editor selection, so it has to be moved to the wrap position too.
+            if (!(pfr->InternalFlags&FRI_INVISIBLE)) SENDMSGTOED(pfr->hwndEditor, SCI_GOTOPOS, pfr->eprpHead, 0);
             continue;
           }
         } else {
           if (epTargEnd>pfr->ep2) {
             pfr->eprpHead=pfr->eprpTail=0;
-            //if (!(pfr->InternalFlags&(FRI_INVISIBLE|FRI_INVISIBLEONESHOT))) SENDMSGTOED(pfr->hwndEditor, SCI_GOTOPOS, 0, 0);
+            if (!(pfr->InternalFlags&FRI_INVISIBLE)) SENDMSGTOED(pfr->hwndEditor, SCI_GOTOPOS, pfr->eprpHead, 0);
             continue;
           }
         }
@@ -1359,7 +1362,7 @@ static int __cdecl PopFindReplaceCallback(unsigned uCommand,LPFINDREPLACEX pVoid
     }
     g_hDlg=pfr->hwndSelf;
     g_wpScintillaOrigProc1=(WNDPROC)SetWindowLongPtr(GetDlgItem(pfr->hwndSelf,IDC_EDTFIND),GWLP_WNDPROC,(LONG_PTR)ScintillaSubclassProc1);
-    if ((pfr->PersistentFlags&FRP_AUTOGRABFIND) && !(pfr->PersistentFlags&FRC_FINDINCREMENTAL) ) {
+    if ((pfr->PersistentFlags&FRP_AUTOGRABFIND) && !(pfr->PersistentFlags&FRP_INCREMENTAL) ) {
       unsigned uSellen=SENDMSGTOED(pfr->hwndEditor, SCI_GETSELTEXT, 0, NULL);
       if (!uSellen) { // get current word
         unsigned epCurpos=SENDMSGTOED(pfr->hwndEditor, SCI_GETCURRENTPOS, 0, 0);
