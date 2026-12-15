@@ -99,41 +99,79 @@ function Invoke-Test([string]$name, [scriptblock]$body) {
 $script:NppCopy = $null
 $script:TestFileCounter = 0
 
+function Stop-TestNotepadProcesses {
+  Get-Process notepad++ -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -like "$script:NppCopy*" } |
+    ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+}
+
 function New-TestInstance {
   $script:TestFileCounter++
   $file = Join-Path $script:NppCopy ("test_{0:D2}_{1}.txt" -f $script:TestFileCounter, [guid]::NewGuid().ToString('N'))
-  [IO.File]::WriteAllText($file, "placeholder`r`n")
-  $p = Start-Process -FilePath (Join-Path $script:NppCopy 'notepad++.exe') -ArgumentList @('-multiInst', '-nosession', $file) -PassThru
-  $deadline = (Get-Date).AddSeconds(20)
-  do {
+  $lastError = ''
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Stop-TestNotepadProcesses
+    [IO.File]::WriteAllText($file, "placeholder`r`n")
+    $p = Start-Process -FilePath (Join-Path $script:NppCopy 'notepad++.exe') -ArgumentList @('-multiInst', '-nosession', $file) -PassThru
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+      Start-Sleep -Milliseconds 150
+      $p.Refresh()
+    } while ((Get-Date) -lt $deadline -and $p.MainWindowHandle -eq [IntPtr]::Zero)
+    if ($p.MainWindowHandle -eq [IntPtr]::Zero) {
+      $lastError = 'Notepad++ did not create its main window.'
+      if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+      continue
+    }
+    $npp = $p.MainWindowHandle
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+      Start-Sleep -Milliseconds 150
+      $hasMenu = [W32]::FindMenuCommand([W32]::GetMenu($npp), 'UPPER CASE') -ne 0
+    } while (-not $hasMenu -and (Get-Date) -lt $deadline)
+    if (-not $hasMenu) {
+      $lastError = 'NppTextFX plugin menu did not appear (plugin not loaded).'
+      Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      continue
+    }
+    $p.WaitForInputIdle(5000) | Out-Null
+    $hProc = [W32]::OpenProcess(0x1F0FFF, $false, $p.Id)
+    if ($hProc -eq [IntPtr]::Zero) {
+      $lastError = "OpenProcess failed (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
+      Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      continue
+    }
+    # Notepad++ creates several Scintilla controls while starting up and may
+    # still be loading the command-line file. Wait until the visible editor
+    # really contains the file we opened before touching it.
+    $editor = [IntPtr]::Zero
+    $ready = $false
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+      Start-Sleep -Milliseconds 100
+      $candidate = Get-SciEditor $npp
+      if ($candidate -ne [IntPtr]::Zero) {
+        try {
+          if ([W32]::SciGetTextRemote($hProc, $candidate) -eq "placeholder`r`n") {
+            $editor = $candidate
+            $ready = $true
+          }
+        } catch { }
+      }
+    } while (-not $ready -and (Get-Date) -lt $deadline)
+    if (-not $ready) {
+      $lastError = 'The visible editor did not become ready with the test file content.'
+      [W32]::CloseHandle($hProc) | Out-Null
+      Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      continue
+    }
     Start-Sleep -Milliseconds 150
-    $p.Refresh()
-  } while ((Get-Date) -lt $deadline -and $p.MainWindowHandle -eq [IntPtr]::Zero)
-  if ($p.MainWindowHandle -eq [IntPtr]::Zero) {
-    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-    throw 'Notepad++ did not create its main window.'
+    return [pscustomobject]@{
+      Process = $p; ProcessId = $p.Id; Handle = $npp; Editor = $editor
+      ProcessHandle = $hProc; File = $file
+    }
   }
-  $npp = $p.MainWindowHandle
-  $deadline = (Get-Date).AddSeconds(15)
-  do {
-    Start-Sleep -Milliseconds 150
-    $hasMenu = [W32]::FindMenuCommand([W32]::GetMenu($npp), 'UPPER CASE') -ne 0
-  } while (-not $hasMenu -and (Get-Date) -lt $deadline)
-  if (-not $hasMenu) {
-    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    throw 'NppTextFX plugin menu did not appear (plugin not loaded).'
-  }
-  Start-Sleep -Milliseconds 300
-  $editor = Get-SciEditor $npp
-  $hProc = [W32]::OpenProcess(0x1F0FFF, $false, $p.Id)
-  if ($hProc -eq [IntPtr]::Zero) {
-    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-    throw "OpenProcess failed (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))."
-  }
-  [pscustomobject]@{
-    Process = $p; ProcessId = $p.Id; Handle = $npp; Editor = $editor
-    ProcessHandle = $hProc; File = $file
-  }
+  throw "Could not start a usable Notepad++ test instance after 3 attempts: $lastError"
 }
 
 function Close-TestInstance($inst, [switch]$Graceful) {
@@ -167,8 +205,8 @@ function Get-Document($inst) {
 function Select-Range($inst, [int]$anchor, [int]$current) {
   [W32]::SciSetSel($inst.Editor, $anchor, $current)
 }
-function Invoke-EditorCommand($inst, [string]$menu, [switch]$ModalMessageBox) {
-  Invoke-PluginCommand $inst.Handle $inst.ProcessId $menu -ModalMessageBox:$ModalMessageBox
+function Invoke-EditorCommand($inst, [string]$menu, [switch]$ModalMessageBox, [switch]$Asynchronous) {
+  Invoke-PluginCommand $inst.Handle $inst.ProcessId $menu -ModalMessageBox:$ModalMessageBox -Asynchronous:$Asynchronous
   if ($inst.Process.HasExited) { throw "Notepad++ exited after command '$menu'." }
 }
 
@@ -231,8 +269,10 @@ function Test-PluginSuite([string]$label) {
       Set-Document $inst "one`r`ntwo`r`nthree`r`n"
       $len = [int][W32]::SciMsg($inst.Editor, 2006)
       Select-Range $inst 0 $len
-      Invoke-EditorCommand $inst 'Insert (Clipboard) through lines'
       $expected = "one$(' ' * 40)X`r`ntwo$(' ' * 40)X`r`nthree$(' ' * 40)X`r`n"
+      Invoke-EditorCommand $inst 'Insert (Clipboard) through lines' -Asynchronous
+      $ok = Wait-Until { (Get-Document $inst) -eq $expected } 2500
+      Assert-True $ok 'inserted text did not appear'
       Assert-Equal (Get-Document $inst) $expected 'inserted text'
     } finally {
       Close-TestInstance $inst

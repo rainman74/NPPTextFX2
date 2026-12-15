@@ -222,24 +222,32 @@ function Dismiss-TextFXMessageBoxes($procId) {
   }
 }
 
-function Invoke-PluginCommand($npp, $procId, [string]$menuName, [switch]$ModalMessageBox) {
+function Invoke-PluginCommand($npp, $procId, [string]$menuName, [switch]$ModalMessageBox, [switch]$Asynchronous) {
   $cmd = Get-PluginMenuCommand $npp $menuName
-  [W32]::PostMessage($npp, 0x0111, [IntPtr]$cmd, [IntPtr]0) | Out-Null
-  Start-Sleep -Milliseconds 350
-  if ($ModalMessageBox) {
-    $deadline = (Get-Date).AddMilliseconds(2000)
-    do {
-      $box = [W32]::TopWindows($procId) | Where-Object { [W32]::IsWindowVisible($_) -and [W32]::Class($_) -eq '#32770' -and ([W32]::Text($_) -like 'TextFX*') }
-      if ($box) {
-        foreach ($b in $box) { [W32]::PostMessage($b, 0x0111, [IntPtr]1, [IntPtr]0) | Out-Null }
-        break
-      }
-      Start-Sleep -Milliseconds 50
-    } while ((Get-Date) -lt $deadline)
-    Start-Sleep -Milliseconds 150
+  if ($ModalMessageBox -or $Asynchronous) {
+    # Commands that may open a modal message box must not be awaited with
+    # SendMessage: this thread would be blocked until somebody closes the box.
+    [W32]::PostMessage($npp, 0x0111, [IntPtr]$cmd, [IntPtr]0) | Out-Null
+    Start-Sleep -Milliseconds 350
+    if ($ModalMessageBox) {
+      $deadline = (Get-Date).AddMilliseconds(2000)
+      do {
+        $box = [W32]::TopWindows($procId) | Where-Object { [W32]::IsWindowVisible($_) -and [W32]::Class($_) -eq '#32770' -and ([W32]::Text($_) -like 'TextFX*') }
+        if ($box) {
+          foreach ($b in $box) { [W32]::PostMessage($b, 0x0111, [IntPtr]1, [IntPtr]0) | Out-Null }
+          break
+        }
+        Start-Sleep -Milliseconds 50
+      } while ((Get-Date) -lt $deadline)
+      Start-Sleep -Milliseconds 150
+    } else {
+      Dismiss-TextFXMessageBoxes $procId
+      Start-Sleep -Milliseconds 100
+    }
   } else {
-    Dismiss-TextFXMessageBoxes $procId
+    [W32]::SendMessage($npp, 0x0111, [IntPtr]$cmd, [IntPtr]0) | Out-Null
     Start-Sleep -Milliseconds 100
+    Dismiss-TextFXMessageBoxes $procId
   }
 }
 
